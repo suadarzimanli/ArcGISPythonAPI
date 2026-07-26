@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+title: "ArcGIS Python API — Sample Web App"
+message: "If you use this software, please cite it as below."
+authors:
+  - family-names: Arzimanli
+    given-names: Suad
+version: 1.0.0
+date-released: 2026-07-26
+license: CC-BY-4.0
+repository-code: "https://github.com/suadarzimanli/ArcGISPythonAPI"
+keywords:
+  - ArcGIS
+  - ArcGIS API for Python
+  - FastAPI
+  - React
+  - geospatial
+  - geocoding
+  - feature layer
+  - educational demo
+abstract: >-
+  Sample web application demonstrating the ArcGIS API for Python behind a
+  React frontend and FastAPI backend: portal content search, FeatureLayer
+  queries with map results, and forward/reverse geocoding. Designed for
+  localhost demos and educational use with optional anonymous ArcGIS Online
+  access; not a production GIS platform.
