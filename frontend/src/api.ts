@@ -173,9 +173,13 @@ export function isSafeArcGisUrl(
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  // Local dev: relative /api (Vite proxy). Pages: set VITE_API_BASE to your hosted API.
+  const apiRoot = String(import.meta.env.VITE_API_BASE || "").replace(/\/$/, "");
+  const url = path.startsWith("http") ? path : `${apiRoot}${path}`;
+
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(url, {
       ...init,
       headers: {
         ...(init?.body ? { "Content-Type": "application/json" } : {}),
@@ -185,7 +189,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   } catch (err) {
     if (isAbortError(err)) throw err;
     throw new ApiError(
-      "Cannot reach the API. Make sure the FastAPI backend is running on port 8010.",
+      apiRoot
+        ? `Cannot reach the API at ${apiRoot}. Check that the backend is deployed and CORS allows this site.`
+        : "Cannot reach the API. Make sure the FastAPI backend is running on port 8010.",
     );
   }
 

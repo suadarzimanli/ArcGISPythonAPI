@@ -1,0 +1,65 @@
+# Deploy the React frontend to GitHub Pages.
+# Site: https://suadarzimanli.github.io/ArcGISPythonAPI/
+#
+# GitHub Pages is static — it cannot run FastAPI / ArcGIS Python API.
+# Set repository Variable VITE_API_BASE to your hosted backend URL
+# (e.g. https://your-app.onrender.com) so the live UI can call the API.
+
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install and build
+        working-directory: frontend
+        env:
+          # Must match the GitHub repo name for project Pages.
+          VITE_BASE: /ArcGISPythonAPI/
+          # Optional: hosted FastAPI base URL (no trailing slash).
+          VITE_API_BASE: ${{ vars.VITE_API_BASE }}
+        run: |
+          npm ci
+          npm run build
+          # SPA fallback for deep links on GitHub Pages
+          cp dist/index.html dist/404.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

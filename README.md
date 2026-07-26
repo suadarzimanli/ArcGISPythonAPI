@@ -10,6 +10,10 @@ The app is a **browser over live ArcGIS Online calls** made by the Python API on
 
 ## Application
 
+**Live UI (GitHub Pages):** https://suadarzimanli.github.io/ArcGISPythonAPI/
+
+> GitHub Pages hosts the **React frontend only**. The ArcGIS Python API runs on a separate **backend** host (see [Deploy](#deploy)). Until `VITE_API_BASE` points at a live API, the Pages site loads but portal calls will fail.
+
 Run locally (see below). UI: **http://localhost:5173** · API docs: **http://localhost:8010/docs**
 
 | Route | What it demonstrates |
@@ -149,7 +153,9 @@ ArcGISPythonAPI/
   LICENSE
   CITATION.cff
   requirements.txt
+  render.yaml               Optional Render backend blueprint
   .env.example
+  .github/workflows/pages.yml
   backend/
     main.py                 FastAPI REST API
   src/
@@ -172,6 +178,75 @@ Stack: **Python** (ArcGIS API for Python · FastAPI) · **Vite / React / TypeScr
 3. **Layer Query** — search `earthquake`, query with `where = 1=1`, show map.
 4. **Geocoding** — `380 New York Street, Redlands, CA`, then click the map to reverse-geocode.
 5. **About** — architecture overview.
+
+---
+
+## Deploy
+
+### How the live `.io` link works
+
+| Piece | Host | Why |
+|--|--|--|
+| React UI | **GitHub Pages** | Static files only |
+| FastAPI + `arcgis` | **Render** (or similar) | Needs a Python process |
+
+Live URL after setup: **https://suadarzimanli.github.io/ArcGISPythonAPI/**
+
+### 1. Push this repo to GitHub
+
+```powershell
+cd c:\Users\Administrator\Desktop\ArcGISPythonAPI
+git init
+git add .
+git commit -m "Initial commit: ArcGIS Python API sample web app"
+git branch -M main
+git remote add origin https://github.com/suadarzimanli/ArcGISPythonAPI.git
+git push -u origin main
+```
+
+(Create the empty GitHub repo first if it does not exist yet.)
+
+### 2. Enable GitHub Pages (Actions)
+
+1. Repo → **Settings → Pages**
+2. **Source:** GitHub Actions
+3. Push to `main` (or run workflow **Deploy GitHub Pages** manually under **Actions**)
+4. Wait for the green check → open https://suadarzimanli.github.io/ArcGISPythonAPI/
+
+The workflow is [`.github/workflows/pages.yml`](.github/workflows/pages.yml). It builds `frontend/` with `VITE_BASE=/ArcGISPythonAPI/`.
+
+### 3. Host the backend (required for a working demo)
+
+GitHub Pages **cannot** run ArcGIS Python API. Use [Render](https://render.com) (free web service) or similar:
+
+1. New → **Blueprint** → connect this repo (`render.yaml` included), **or** New Web Service:
+   - **Build:** `pip install -r requirements.txt`
+   - **Start:** `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`
+2. Set env vars on the host (optional credentials):
+   - `ARCGIS_PORTAL_URL=https://www.arcgis.com`
+   - `ARCGIS_USERNAME` / `ARCGIS_PASSWORD` (or leave empty for anonymous)
+   - `ALLOWED_ORIGINS=https://suadarzimanli.github.io`
+3. Copy the public URL, e.g. `https://arcgis-python-api-backend.onrender.com`
+
+### 4. Point the Pages frontend at the API
+
+1. Repo → **Settings → Secrets and variables → Actions → Variables**
+2. New variable:
+   - **Name:** `VITE_API_BASE`
+   - **Value:** `https://YOUR-SERVICE.onrender.com` (no trailing slash)
+3. Re-run **Deploy GitHub Pages** (Actions → workflow → Run workflow)
+
+After rebuild, the `.io` site calls your hosted API (CORS already allows `https://suadarzimanli.github.io`).
+
+### Local production build check
+
+```powershell
+cd frontend
+$env:VITE_BASE="/ArcGISPythonAPI/"
+$env:VITE_API_BASE="https://YOUR-SERVICE.onrender.com"
+npm run build
+npm run preview
+```
 
 ---
 

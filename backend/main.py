@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import sys
 import threading
@@ -66,14 +67,29 @@ app = FastAPI(
     version="1.7.0",
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
+
+def _cors_origins() -> list[str]:
+    defaults = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:4173",
         "http://127.0.0.1:4173",
-    ],
+        "https://suadarzimanli.github.io",
+    ]
+    extra = os.getenv("ALLOWED_ORIGINS", "")
+    parsed = [origin.strip() for origin in extra.split(",") if origin.strip()]
+    seen: set[str] = set()
+    origins: list[str] = []
+    for origin in [*defaults, *parsed]:
+        if origin not in seen:
+            seen.add(origin)
+            origins.append(origin)
+    return origins
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins(),
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type"],

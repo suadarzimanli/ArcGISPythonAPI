@@ -1,0 +1,25 @@
+# Optional: deploy the FastAPI + ArcGIS Python API backend on Render.
+# https://render.com — New → Blueprint → connect this repo
+#
+# After deploy, copy the service URL (no trailing slash) into the GitHub
+# repository Variable: Settings → Secrets and variables → Actions → Variables
+#   Name:  VITE_API_BASE
+#   Value: https://YOUR-SERVICE.onrender.com
+# Then re-run the Pages workflow (or push) so the frontend rebuilds with that API.
+
+services:
+  - type: web
+    name: arcgis-python-api-backend
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: ARCGIS_PORTAL_URL
+        value: https://www.arcgis.com
+      - key: ARCGIS_USERNAME
+        sync: false
+      - key: ARCGIS_PASSWORD
+        sync: false
+      - key: ALLOWED_ORIGINS
+        value: https://suadarzimanli.github.io
