@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   api,
   formatDate,
@@ -22,6 +23,10 @@ const ITEM_TYPES = [
 
 type ItemTypeOption = (typeof ITEM_TYPES)[number];
 
+function isItemTypeOption(value: string): value is ItemTypeOption {
+  return (ITEM_TYPES as readonly string[]).includes(value);
+}
+
 function clampMaxResults(value: number): number {
   if (!Number.isFinite(value)) return 12;
   return Math.min(50, Math.max(1, Math.round(value)));
@@ -29,6 +34,7 @@ function clampMaxResults(value: number): number {
 
 export default function PortalSearch() {
   const { info } = useConnection();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [query, setQuery] = useState("wildfire");
   const [itemType, setItemType] = useState<ItemTypeOption>("Web Map");
   const [maxResults, setMaxResults] = useState(12);
@@ -45,6 +51,7 @@ export default function PortalSearch() {
   const detailAbort = useRef<AbortController | null>(null);
   const searchGen = useRef(0);
   const detailGen = useRef(0);
+  const demoKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     return () => {
@@ -82,9 +89,11 @@ export default function PortalSearch() {
     }
   }
 
-  async function onSearch(e?: FormEvent) {
-    e?.preventDefault();
-
+  async function runSearch(opts?: {
+    query?: string;
+    itemType?: ItemTypeOption;
+    maxResults?: number;
+  }) {
     searchAbort.current?.abort();
     detailAbort.current?.abort();
     const controller = new AbortController();
@@ -92,7 +101,12 @@ export default function PortalSearch() {
     const myGen = ++searchGen.current;
     detailGen.current += 1;
 
-    const capped = clampMaxResults(maxResults);
+    const nextQuery = (opts?.query ?? query).trim().slice(0, 200);
+    const nextType = opts?.itemType ?? itemType;
+    const capped = clampMaxResults(opts?.maxResults ?? maxResults);
+
+    setQuery(nextQuery);
+    setItemType(nextType);
     setMaxResults(capped);
     setSearching(true);
     setHasSearched(true);
@@ -104,8 +118,8 @@ export default function PortalSearch() {
 
     try {
       const data = await api.search(
-        query.trim().slice(0, 200),
-        itemType,
+        nextQuery,
+        nextType,
         capped,
         controller.signal,
       );
@@ -126,6 +140,51 @@ export default function PortalSearch() {
       }
     }
   }
+
+  async function onSearch(e?: FormEvent) {
+    e?.preventDefault();
+    await runSearch();
+  }
+
+  useEffect(() => {
+    const qParam = searchParams.get("q");
+    const typeParam = searchParams.get("type");
+    const maxParam = searchParams.get("max");
+    const shouldRun = searchParams.get("run") === "1";
+
+    if (qParam != null) setQuery(qParam.slice(0, 200));
+    if (typeParam && isItemTypeOption(typeParam)) setItemType(typeParam);
+    if (maxParam != null) {
+      const n = Number(maxParam);
+      if (Number.isFinite(n)) setMaxResults(clampMaxResults(n));
+    }
+
+    if (!shouldRun) return;
+
+    const demoKey = searchParams.toString();
+    if (demoKeyRef.current === demoKey) return;
+    demoKeyRef.current = demoKey;
+
+    const nextType =
+      typeParam && isItemTypeOption(typeParam) ? typeParam : "Web Map";
+    const nextMax =
+      maxParam != null && Number.isFinite(Number(maxParam))
+        ? clampMaxResults(Number(maxParam))
+        : 12;
+    const nextQuery = (qParam ?? "wildfire").trim().slice(0, 200);
+
+    const next = new URLSearchParams(searchParams);
+    next.delete("run");
+    setSearchParams(next, { replace: true });
+
+    void runSearch({
+      query: nextQuery,
+      itemType: nextType,
+      maxResults: nextMax,
+    });
+    // Intentionally only react to URL changes for one-click demos.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, setSearchParams]);
 
   function onRowKeyDown(event: KeyboardEvent<HTMLTableRowElement>, id: string) {
     if (event.key === "Enter" || event.key === " ") {

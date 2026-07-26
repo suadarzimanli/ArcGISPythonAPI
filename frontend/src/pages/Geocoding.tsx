@@ -9,7 +9,9 @@ import {
   useMap,
   useMapEvents,
 } from "react-leaflet";
+import { useSearchParams } from "react-router-dom";
 import { api, isAbortError, type GeocodeResult } from "../api";
+import { downloadCsv } from "../download";
 import ErrorBoundary from "../ErrorBoundary";
 
 function isValidCoord(value: number | null | undefined): value is number {
@@ -62,6 +64,7 @@ function ClickReverse({
 }
 
 export default function Geocoding() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [address, setAddress] = useState("380 New York Street, Redlands, CA");
   const [maxLocations, setMaxLocations] = useState(3);
   const [results, setResults] = useState<GeocodeResult[]>([]);
@@ -80,6 +83,7 @@ export default function Geocoding() {
   const reverseAbort = useRef<AbortController | null>(null);
   const genRef = useRef(0);
   const reverseGen = useRef(0);
+  const demoKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     return () => {
@@ -90,15 +94,16 @@ export default function Geocoding() {
     };
   }, []);
 
-  async function onGeocode(e: FormEvent) {
-    e.preventDefault();
-    const cleaned = address.trim().slice(0, 500);
+  async function runGeocode(addressOverride?: string) {
+    const cleaned = (addressOverride ?? address).trim().slice(0, 500);
     if (!cleaned) {
       setError("Please enter an address.");
       setInfo(null);
       setResults([]);
       return;
     }
+
+    setAddress(cleaned);
 
     // Cancel any in-flight reverse so it cannot overwrite forward results.
     reverseAbort.current?.abort();
@@ -140,6 +145,36 @@ export default function Geocoding() {
       if (myGen === genRef.current) setLoading(false);
     }
   }
+
+  async function onGeocode(e: FormEvent) {
+    e.preventDefault();
+    await runGeocode();
+  }
+
+  useEffect(() => {
+    const addressParam = searchParams.get("address");
+    const shouldRun = searchParams.get("run") === "1";
+
+    if (addressParam != null) setAddress(addressParam.slice(0, 500));
+
+    if (!shouldRun) return;
+
+    const demoKey = searchParams.toString();
+    if (demoKeyRef.current === demoKey) return;
+    demoKeyRef.current = demoKey;
+
+    const nextAddress = (
+      addressParam ?? "380 New York Street, Redlands, CA"
+    ).slice(0, 500);
+
+    const next = new URLSearchParams(searchParams);
+    next.delete("run");
+    setSearchParams(next, { replace: true });
+
+    void runGeocode(nextAddress);
+    // Intentionally only react to URL changes for one-click demos.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, setSearchParams]);
 
   async function onMapClick(lat: number, lon: number) {
     // Cancel forward geocode so a late response cannot clear the reverse marker.
@@ -238,28 +273,50 @@ export default function Geocoding() {
       )}
 
       {results.length > 0 && (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Address</th>
-                <th>Score</th>
-                <th>Latitude</th>
-                <th>Longitude</th>
-              </tr>
-            </thead>
-            <tbody>
-              {results.map((row, i) => (
-                <tr key={`${row.address}-${row.latitude}-${row.longitude}-${i}`}>
-                  <td>{row.address}</td>
-                  <td>{row.score ?? "—"}</td>
-                  <td>{row.latitude.toFixed(6)}</td>
-                  <td>{row.longitude.toFixed(6)}</td>
+        <>
+          <div className="export-actions">
+            <button
+              type="button"
+              onClick={() =>
+                downloadCsv(
+                  "geocode-results.csv",
+                  results.map((row) => ({
+                    address: row.address,
+                    score: row.score ?? "",
+                    latitude: row.latitude,
+                    longitude: row.longitude,
+                  })),
+                )
+              }
+            >
+              Download CSV
+            </button>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Address</th>
+                  <th>Score</th>
+                  <th>Latitude</th>
+                  <th>Longitude</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {results.map((row, i) => (
+                  <tr
+                    key={`${row.address}-${row.latitude}-${row.longitude}-${i}`}
+                  >
+                    <td>{row.address}</td>
+                    <td>{row.score ?? "—"}</td>
+                    <td>{row.latitude.toFixed(6)}</td>
+                    <td>{row.longitude.toFixed(6)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
 
       <div className="panel">

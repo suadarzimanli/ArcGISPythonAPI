@@ -208,8 +208,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     if (isAbortError(err)) throw err;
     throw new ApiError(
       apiRoot
-        ? `Cannot reach the API at ${apiRoot}. Check that the backend is deployed and CORS allows this site.`
+        ? `Cannot reach the API at ${apiRoot}. The host may be waking from sleep (30–60s), or CORS may block this site.`
         : "Cannot reach the API. Make sure the FastAPI backend is running on port 8010.",
+      0,
     );
   }
 

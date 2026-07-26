@@ -2,6 +2,24 @@ import { Link } from "react-router-dom";
 import { formatPortalHost } from "../api";
 import { useConnection } from "../ConnectionContext";
 
+const SAMPLE_DEMOS = [
+  {
+    to: "/search?q=wildfire&type=Web%20Map&run=1",
+    label: "Search wildfire maps",
+    hint: "Portal Search · Web Map",
+  },
+  {
+    to: "/layers?q=earthquake&run=1",
+    label: "Query earthquake layers",
+    hint: "Layer Query · Feature Service",
+  },
+  {
+    to: "/geocode?address=380%20New%20York%20Street%2C%20Redlands%2C%20CA&run=1",
+    label: "Geocode Redlands HQ",
+    hint: "Geocoding · Esri campus",
+  },
+] as const;
+
 export default function Dashboard() {
   const { info, status, error, refresh, busy } = useConnection();
 
@@ -12,6 +30,18 @@ export default function Dashboard() {
         Explore portal content, geocode addresses, and preview web maps — powered
         by the ArcGIS API for Python on the backend.
       </p>
+
+      {status === "waking" && (
+        <div className="alert info" role="status">
+          {error ??
+            "Waking the API (free hosts can take 30–60s)…"}
+          <div className="alert-actions">
+            <button type="button" onClick={() => void refresh()} disabled={busy}>
+              Retry now
+            </button>
+          </div>
+        </div>
+      )}
 
       {status === "error" && !info && (
         <div className="alert error" role="alert">
@@ -24,7 +54,7 @@ export default function Dashboard() {
         </div>
       )}
 
-      {error && info && (
+      {error && info && status !== "waking" && (
         <div className="alert error" role="alert">
           Refresh failed: {error}
           <div className="alert-actions">
@@ -46,11 +76,13 @@ export default function Dashboard() {
           <strong>
             {status === "loading" && !info
               ? "Connecting…"
-              : status === "error" && !info
-                ? "Unavailable"
-                : info?.authenticated
-                  ? "Authenticated"
-                  : "Anonymous"}
+              : status === "waking"
+                ? "Waking API…"
+                : status === "error" && !info
+                  ? "Unavailable"
+                  : info?.authenticated
+                    ? "Authenticated"
+                    : "Anonymous"}
           </strong>
         </div>
         <div className="metric">
@@ -84,18 +116,18 @@ export default function Dashboard() {
       </div>
 
       <div className="panel muted">
-        <h3>Try these samples</h3>
-        <ul>
-          <li>
-            <code>wildfire</code> (Web Map)
-          </li>
-          <li>
-            <code>USA cities</code> (Feature Layer)
-          </li>
-          <li>
-            <code>380 New York Street, Redlands, CA</code> (Geocoding)
-          </li>
-        </ul>
+        <h3>One-click samples</h3>
+        <p className="caption">
+          Prefills the page and runs the demo once — useful for live presentations.
+        </p>
+        <div className="demo-actions">
+          {SAMPLE_DEMOS.map((demo) => (
+            <Link key={demo.to} className="demo-chip" to={demo.to}>
+              <strong>{demo.label}</strong>
+              <span>{demo.hint}</span>
+            </Link>
+          ))}
+        </div>
       </div>
     </section>
   );

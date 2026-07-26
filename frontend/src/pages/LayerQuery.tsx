@@ -8,12 +8,14 @@ import {
   TileLayer,
   useMap,
 } from "react-leaflet";
+import { useSearchParams } from "react-router-dom";
 import {
   api,
   formatDate,
   isAbortError,
   type SearchItem,
 } from "../api";
+import { downloadCsv, downloadGeoJson } from "../download";
 import ErrorBoundary from "../ErrorBoundary";
 
 type LayerFeature = {
@@ -78,6 +80,7 @@ function FitGeoJson({ data }: { data: FeatureCollection | null }) {
 }
 
 export default function LayerQuery() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [query, setQuery] = useState("earthquake");
   const [results, setResults] = useState<SearchItem[]>([]);
   const [selectedId, setSelectedId] = useState("");
@@ -106,6 +109,7 @@ export default function LayerQuery() {
   const searchAbort = useRef<AbortController | null>(null);
   const queryAbort = useRef<AbortController | null>(null);
   const describeAbort = useRef<AbortController | null>(null);
+  const demoKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     selectedIdRef.current = selectedId;
@@ -169,8 +173,68 @@ export default function LayerQuery() {
     }
   }
 
-  async function onSearch(e?: FormEvent) {
-    e?.preventDefault();
+  async function runLayerQuery(opts: {
+    itemId: string;
+    layerIndex: number;
+    summary: string;
+    where?: string;
+    maxFeatures?: number;
+  }) {
+    queryAbort.current?.abort();
+    const controller = new AbortController();
+    queryAbort.current = controller;
+    const myGen = ++queryGen.current;
+    const itemId = opts.itemId;
+    const index = opts.layerIndex;
+    const whereClause = (opts.where ?? where).trim().slice(0, 300) || "1=1";
+    const max = opts.maxFeatures ?? maxFeatures;
+
+    setQuerying(true);
+    setError(null);
+
+    try {
+      const data = await api.queryLayer(
+        {
+          item_id: itemId,
+          where: whereClause,
+          max_features: max,
+          layer_index: index,
+        },
+        controller.signal,
+      );
+      if (myGen !== queryGen.current) return;
+      if (
+        itemId !== selectedIdRef.current ||
+        index !== layerIndexRef.current ||
+        data.item_id !== itemId
+      ) {
+        return;
+      }
+      const rows: LayerFeature[] = data.features.map((f) => ({
+        attributes: f.attributes ?? {},
+        geometry: (f.geometry as Geometry | null) ?? null,
+      }));
+      setFeatures(rows);
+      setMapEpoch((n) => n + 1);
+      if (data.count === 0) {
+        setInfo("Query returned no features. Try where = 1=1.");
+      } else {
+        setInfo(`${opts.summary} · ${data.count} feature(s)`);
+      }
+    } catch (err) {
+      if (isAbortError(err) || myGen !== queryGen.current) return;
+      setFeatures([]);
+      setInfo(opts.summary);
+      setError(err instanceof Error ? err.message : "Query failed");
+    } finally {
+      if (myGen === queryGen.current) setQuerying(false);
+    }
+  }
+
+  async function runSearch(opts?: {
+    query?: string;
+    thenQuery?: boolean;
+  }) {
     searchAbort.current?.abort();
     const controller = new AbortController();
     searchAbort.current = controller;
@@ -181,6 +245,8 @@ export default function LayerQuery() {
     describeGen.current += 1;
     setDescribing(false);
 
+    const nextQuery = (opts?.query ?? query).trim().slice(0, 200) || "feature";
+    setQuery(nextQuery);
     setSearching(true);
     setError(null);
     setInfo(null);
@@ -189,10 +255,13 @@ export default function LayerQuery() {
     clearDescribeChrome(true);
 
     try {
-      const q = query.trim().slice(0, 200) || "feature";
-      const data = await api.search(q, "Feature Service", 10, controller.signal);
+      const data = await api.search(
+        nextQuery,
+        "Feature Service",
+        10,
+        controller.signal,
+      );
       if (myGen !== searchGen.current) return;
-      // Drop any query that started against a previous selection during search.
       invalidateQuery();
       setResults(data.results);
       if (data.results.length === 0) {
@@ -200,9 +269,51 @@ export default function LayerQuery() {
         return;
       }
       const first = data.results[0];
-      if (first) {
-        setSelectedId(first.id);
-        await loadDescribe(first.id, 0);
+      if (!first) return;
+
+      setSelectedId(first.id);
+      selectedIdRef.current = first.id;
+
+      describeAbort.current?.abort();
+      const describeController = new AbortController();
+      describeAbort.current = describeController;
+      const describeMyGen = ++describeGen.current;
+      setDescribing(true);
+
+      try {
+        const meta = await api.describeLayer(
+          first.id,
+          0,
+          describeController.signal,
+        );
+        if (describeMyGen !== describeGen.current) return;
+        if (first.id !== selectedIdRef.current) return;
+        setLayerName(meta.layer_name);
+        setFields(meta.fields);
+        setLayerCount(Math.max(1, meta.layer_count || 1));
+        setLayerIndex(meta.layer_index);
+        layerIndexRef.current = meta.layer_index;
+        const summary = `${meta.item_title} · ${meta.layer_name} · ${meta.geometry_type ?? "geometry"}`;
+        setDescribeSummary(summary);
+        setInfo(summary);
+
+        if (opts?.thenQuery) {
+          await runLayerQuery({
+            itemId: first.id,
+            layerIndex: meta.layer_index,
+            summary,
+            where: "1=1",
+          });
+        }
+      } catch (err) {
+        if (isAbortError(err) || describeMyGen !== describeGen.current) return;
+        invalidateQuery();
+        clearDescribeChrome(false);
+        setError(
+          err instanceof Error ? err.message : "Failed to describe layer",
+        );
+      } finally {
+        if (describeMyGen === describeGen.current) setDescribing(false);
       }
     } catch (err) {
       if (isAbortError(err) || myGen !== searchGen.current) return;
@@ -212,6 +323,33 @@ export default function LayerQuery() {
       if (myGen === searchGen.current) setSearching(false);
     }
   }
+
+  async function onSearch(e?: FormEvent) {
+    e?.preventDefault();
+    await runSearch();
+  }
+
+  useEffect(() => {
+    const qParam = searchParams.get("q");
+    const shouldRun = searchParams.get("run") === "1";
+
+    if (qParam != null) setQuery(qParam.slice(0, 200));
+
+    if (!shouldRun) return;
+
+    const demoKey = searchParams.toString();
+    if (demoKeyRef.current === demoKey) return;
+    demoKeyRef.current = demoKey;
+
+    const nextQuery = (qParam ?? "earthquake").trim().slice(0, 200);
+    const next = new URLSearchParams(searchParams);
+    next.delete("run");
+    setSearchParams(next, { replace: true });
+
+    void runSearch({ query: nextQuery, thenQuery: true });
+    // Intentionally only react to URL changes for one-click demos.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, setSearchParams]);
 
   async function onSelectItem(itemId: string) {
     // Allow re-clicking the same row to retry a failed describe.
@@ -241,60 +379,11 @@ export default function LayerQuery() {
       setError("Select a Feature Service and wait for layer metadata first.");
       return;
     }
-
-    queryAbort.current?.abort();
-    const controller = new AbortController();
-    queryAbort.current = controller;
-    const myGen = ++queryGen.current;
-    const itemId = selectedId;
-    const index = layerIndex;
-    const whereClause = (where.trim() || "1=1").slice(0, 300);
-
-    setQuerying(true);
-    setError(null);
-
-    try {
-      const data = await api.queryLayer(
-        {
-          item_id: itemId,
-          where: whereClause,
-          max_features: maxFeatures,
-          layer_index: index,
-        },
-        controller.signal,
-      );
-      if (myGen !== queryGen.current) return;
-      // Reject stale results if selection changed while the request was in flight.
-      if (
-        itemId !== selectedIdRef.current ||
-        index !== layerIndexRef.current ||
-        data.item_id !== itemId
-      ) {
-        return;
-      }
-      const rows: LayerFeature[] = data.features.map((f) => ({
-        attributes: f.attributes ?? {},
-        geometry: (f.geometry as Geometry | null) ?? null,
-      }));
-      setFeatures(rows);
-      setMapEpoch((n) => n + 1);
-      if (data.count === 0) {
-        setInfo("Query returned no features. Try where = 1=1.");
-      } else {
-        setInfo(
-          describeSummary
-            ? `${describeSummary} · ${data.count} feature(s)`
-            : `Query returned ${data.count} feature(s).`,
-        );
-      }
-    } catch (err) {
-      if (isAbortError(err) || myGen !== queryGen.current) return;
-      setFeatures([]);
-      setInfo(describeSummary);
-      setError(err instanceof Error ? err.message : "Query failed");
-    } finally {
-      if (myGen === queryGen.current) setQuerying(false);
-    }
+    await runLayerQuery({
+      itemId: selectedId,
+      layerIndex,
+      summary: describeSummary,
+    });
   }
 
   const displayFields = useMemo(() => {
@@ -447,6 +536,35 @@ export default function LayerQuery() {
 
       {features.length > 0 && (
         <>
+          <div className="export-actions">
+            <button
+              type="button"
+              onClick={() =>
+                downloadCsv(
+                  "layer-query-features.csv",
+                  features.map((f) => f.attributes),
+                )
+              }
+            >
+              Download CSV
+            </button>
+            <button
+              type="button"
+              disabled={!geoJson}
+              title={
+                geoJson
+                  ? "Download features with geometry as GeoJSON"
+                  : "No geometries to export"
+              }
+              onClick={() => {
+                if (geoJson) {
+                  downloadGeoJson("layer-query-features.geojson", geoJson);
+                }
+              }}
+            >
+              Download GeoJSON
+            </button>
+          </div>
           <div className="table-wrap">
             <table>
               <thead>

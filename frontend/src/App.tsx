@@ -34,6 +34,9 @@ function Shell() {
           {status === "loading" && (
             <p className="status anon">Connecting…</p>
           )}
+          {status === "waking" && (
+            <p className="status anon">Waking API…</p>
+          )}
           {status === "error" && !info && (
             <p className="status error">Connection failed</p>
           )}
@@ -47,7 +50,10 @@ function Shell() {
               <p className="status anon">Anonymous (public content)</p>
             )}
           {error && (
-            <p className="caption error-text" role="alert">
+            <p
+              className={`caption ${status === "waking" ? "warn-text" : "error-text"}`}
+              role={status === "waking" ? "status" : "alert"}
+            >
               {error}
             </p>
           )}
@@ -59,7 +65,11 @@ function Shell() {
           <p className="caption">{info?.portal_url ?? "—"}</p>
           <p className="caption">{info?.org_name ?? ""}</p>
           <button type="button" onClick={() => void refresh()} disabled={busy}>
-            {busy ? "Refreshing…" : "Refresh connection"}
+            {busy
+              ? status === "waking"
+                ? "Waking…"
+                : "Refreshing…"
+              : "Refresh connection"}
           </button>
         </div>
       </aside>
