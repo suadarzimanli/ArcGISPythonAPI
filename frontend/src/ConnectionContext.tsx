@@ -30,6 +30,8 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
 
   const generationRef = useRef(0);
   const controllerRef = useRef<AbortController | null>(null);
+  const infoRef = useRef<ConnectionInfo | null>(null);
+  infoRef.current = info;
 
   const load = useCallback(async (refresh = false) => {
     const myGeneration = ++generationRef.current;
@@ -41,9 +43,11 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     if (!refresh) setStatus("loading");
 
     try {
-      const data = refresh
-        ? await api.refreshConnection(controller.signal)
-        : await api.getConnection(controller.signal);
+      // Prefer GET when we have no connection yet — POST /refresh is for reloading .env on a live API.
+      const data =
+        refresh && infoRef.current
+          ? await api.refreshConnection(controller.signal)
+          : await api.getConnection(controller.signal);
       if (myGeneration !== generationRef.current) return;
       setInfo(data);
       setError(null);
@@ -51,7 +55,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       if (isAbortError(err) || myGeneration !== generationRef.current) return;
       // Keep last good connection info on refresh failure.
-      if (!refresh) {
+      if (!refresh || !infoRef.current) {
         setInfo(null);
         setStatus("error");
       }

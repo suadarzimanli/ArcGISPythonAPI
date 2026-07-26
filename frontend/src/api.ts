@@ -172,10 +172,28 @@ export function isSafeArcGisUrl(
   }
 }
 
+export function getApiBase(): string {
+  return String(import.meta.env.VITE_API_BASE || "").replace(/\/$/, "");
+}
+
+/** True when the static GitHub Pages build has no hosted API URL baked in. */
+export function isGithubPagesWithoutApi(): boolean {
+  if (getApiBase()) return false;
+  if (typeof window === "undefined") return false;
+  return window.location.hostname.endsWith("github.io");
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   // Local dev: relative /api (Vite proxy). Pages: set VITE_API_BASE to your hosted API.
-  const apiRoot = String(import.meta.env.VITE_API_BASE || "").replace(/\/$/, "");
+  const apiRoot = getApiBase();
   const url = path.startsWith("http") ? path : `${apiRoot}${path}`;
+
+  if (isGithubPagesWithoutApi()) {
+    throw new ApiError(
+      "GitHub Pages hosts the UI only. Deploy the FastAPI backend (README → Deploy), set repo Variable VITE_API_BASE to that URL, then re-run the Pages workflow.",
+      0,
+    );
+  }
 
   let response: Response;
   try {
@@ -197,16 +215,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     let detail = `Request failed (${response.status})`;
-    try {
-      const body: unknown = await response.json();
-      if (body && typeof body === "object" && "detail" in body) {
-        detail = formatErrorDetail(
-          (body as { detail: unknown }).detail,
-          detail,
-        );
+    if (!apiRoot && (response.status === 404 || response.status === 405)) {
+      detail =
+        "No API on this host. Run the backend locally, or set VITE_API_BASE for the Pages build.";
+    } else {
+      try {
+        const body: unknown = await response.json();
+        if (body && typeof body === "object" && "detail" in body) {
+          detail = formatErrorDetail(
+            (body as { detail: unknown }).detail,
+            detail,
+          );
+        }
+      } catch {
+        // ignore parse errors
       }
-    } catch {
-      // ignore parse errors
     }
     throw new ApiError(detail, response.status);
   }
