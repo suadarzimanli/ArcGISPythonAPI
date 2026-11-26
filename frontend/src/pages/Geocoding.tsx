@@ -11,7 +11,6 @@ import {
 } from "react-leaflet";
 import { useSearchParams } from "react-router-dom";
 import { api, isAbortError, type GeocodeResult } from "../api";
-import { downloadCsv } from "../download";
 import ErrorBoundary from "../ErrorBoundary";
 
 function isValidCoord(value: number | null | undefined): value is number {
@@ -274,24 +273,10 @@ export default function Geocoding() {
 
       {results.length > 0 && (
         <>
-          <div className="export-actions">
-            <button
-              type="button"
-              onClick={() =>
-                downloadCsv(
-                  "geocode-results.csv",
-                  results.map((row) => ({
-                    address: row.address,
-                    score: row.score ?? "",
-                    latitude: row.latitude,
-                    longitude: row.longitude,
-                  })),
-                )
-              }
-            >
-              Download CSV
-            </button>
-          </div>
+          <p className="caption">
+            Results are for display only: Esri&rsquo;s terms do not allow
+            storing geocodes from non-storage requests, so there is no export.
+          </p>
           <div className="table-wrap">
             <table>
               <thead>

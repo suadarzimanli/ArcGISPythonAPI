@@ -7,6 +7,8 @@ export interface ConnectionInfo {
   full_name: string | null;
   org_id: string | null;
   org_name: string;
+  /** Reconnecting is an operator action; the public demo only re-checks. */
+  refresh_allowed?: boolean;
 }
 
 export interface SearchItem {

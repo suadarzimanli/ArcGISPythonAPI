@@ -56,10 +56,10 @@ export default function Dashboard() {
 
       {error && info && status !== "waking" && (
         <div className="alert error" role="alert">
-          Refresh failed: {error}
+          Connection check failed: {error}
           <div className="alert-actions">
             <button type="button" onClick={() => void refresh()} disabled={busy}>
-              Retry refresh
+              Retry
             </button>
           </div>
         </div>

@@ -68,8 +68,12 @@ function Shell() {
             {busy
               ? status === "waking"
                 ? "Waking…"
-                : "Refreshing…"
-              : "Refresh connection"}
+                : info?.refresh_allowed
+                  ? "Refreshing…"
+                  : "Checking…"
+              : info?.refresh_allowed
+                ? "Refresh connection"
+                : "Check connection"}
           </button>
         </div>
       </aside>

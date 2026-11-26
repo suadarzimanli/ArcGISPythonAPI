@@ -45,7 +45,12 @@ jobs:
         run: |
           npm ci
           npm run build
-          # SPA fallback for deep links on GitHub Pages
+          # Each app route gets its own index.html so direct links such as
+          # /about answer 200; 404.html stays as the fallback for unknown paths.
+          for route in search layers geocode about; do
+            mkdir -p "dist/$route"
+            cp dist/index.html "dist/$route/index.html"
+          done
           cp dist/index.html dist/404.html
 
       - name: Upload Pages artifact

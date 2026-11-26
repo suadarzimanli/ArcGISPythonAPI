@@ -100,7 +100,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
 
         try {
           const data =
-            refresh && infoRef.current
+            refresh && infoRef.current?.refresh_allowed
               ? await api.refreshConnection(controller.signal)
               : await api.getConnection(controller.signal);
           if (myGeneration !== generationRef.current) return;

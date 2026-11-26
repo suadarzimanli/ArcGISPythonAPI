@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import logging
 import os
+import queue
 import re
 import sys
 import threading
+import time
+from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Iterator, Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,32 +44,138 @@ ItemType = Literal[
 ITEM_ID_RE = re.compile(r"^[a-zA-Z0-9]{8,64}$")
 
 
-class ServiceHolder:
-    """Thread-safe holder for a single GISService instance."""
+def _env_int(name: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+    return max(low, min(high, value))
 
-    def __init__(self) -> None:
+
+def _env_flag(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+POOL_SIZE = _env_int("GIS_POOL_SIZE", 3, 1, 8)
+POOL_WAIT_SECONDS = _env_int("GIS_POOL_WAIT_SECONDS", 20, 1, 120)
+RATE_LIMIT_PER_MINUTE = _env_int("RATE_LIMIT_PER_MINUTE", 60, 0, 10_000)
+GLOBAL_RATE_LIMIT_PER_MINUTE = _env_int("GLOBAL_RATE_LIMIT_PER_MINUTE", 600, 0, 100_000)
+
+
+class ServiceBusyError(RuntimeError):
+    """Raised when every pooled ArcGIS session stays busy for too long."""
+
+
+class ServicePool:
+    """A small pool of independent GISService sessions.
+
+    Each GISService serializes its own calls (an ArcGIS ``GIS`` object is not
+    thread-safe), so a pool lets a few requests run at once: one slow layer
+    query no longer blocks every other visitor. Sessions connect lazily.
+    """
+
+    def __init__(self, size: int, wait_seconds: float) -> None:
+        self._size = size
+        self._wait = wait_seconds
         self._lock = threading.Lock()
-        self._service: GISService | None = None
+        self._queue: queue.Queue[GISService] | None = None
 
-    def get(self) -> GISService:
+    def _build(self) -> queue.Queue[GISService]:
+        settings = get_settings()
+        pool: queue.Queue[GISService] = queue.Queue()
+        for _ in range(self._size):
+            pool.put(GISService(settings))
+        return pool
+
+    @contextmanager
+    def lease(self) -> Iterator[GISService]:
         with self._lock:
-            if self._service is None:
-                self._service = GISService(get_settings())
-            return self._service
+            if self._queue is None:
+                self._queue = self._build()
+            pool = self._queue
+        try:
+            service = pool.get(timeout=self._wait)
+        except queue.Empty as exc:
+            raise ServiceBusyError(
+                "All ArcGIS sessions are busy. Please retry in a moment."
+            ) from exc
+        try:
+            yield service
+        finally:
+            # After a refresh this returns the session to the retired queue,
+            # which is then simply garbage-collected.
+            pool.put(service)
 
-    def refresh(self) -> GISService:
+    def refresh(self) -> None:
         with self._lock:
-            settings = reload_settings()
-            self._service = GISService(settings)
-            return self._service
+            reload_settings()
+            self._queue = self._build()
 
 
-_holder = ServiceHolder()
+_pool = ServicePool(POOL_SIZE, POOL_WAIT_SECONDS)
+
+
+class RateLimiter:
+    """Sliding one-minute window per client, plus a global backstop."""
+
+    def __init__(self, per_client: int, global_limit: int) -> None:
+        self.per_client = per_client
+        self.global_limit = global_limit
+        self._lock = threading.Lock()
+        self._hits: dict[str, deque[float]] = {}
+        self._all: deque[float] = deque()
+
+    @staticmethod
+    def _trim(window: deque[float], now: float) -> None:
+        while window and now - window[0] >= 60:
+            window.popleft()
+
+    def check(self, key: str, now: float | None = None) -> float | None:
+        """Record a hit; return the seconds to wait if it must be refused."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            self._trim(self._all, now)
+            if self.global_limit and len(self._all) >= self.global_limit:
+                return max(1.0, 60 - (now - self._all[0]))
+            window = self._hits.setdefault(key, deque())
+            self._trim(window, now)
+            if self.per_client and len(window) >= self.per_client:
+                return max(1.0, 60 - (now - window[0]))
+            window.append(now)
+            self._all.append(now)
+            if len(self._hits) > 10_000:
+                for stale in [k for k, v in self._hits.items() if not v]:
+                    del self._hits[stale]
+            return None
+
+
+_limiter = RateLimiter(RATE_LIMIT_PER_MINUTE, GLOBAL_RATE_LIMIT_PER_MINUTE)
+_UNLIMITED_PATHS = {"/api/health"}
+
+
+def _client_ip(request: Request) -> str:
+    """Client address; behind a trusted proxy (Render) use X-Forwarded-For."""
+    # Render sets RENDER=true and always sits behind its own proxy.
+    if _env_flag("TRUST_PROXY_HEADERS") or _env_flag("RENDER"):
+        first = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if first:
+            return first[:64]
+    return request.client.host if request.client else "unknown"
+
+
+def _refresh_allowed(request: Request) -> bool:
+    """Reconnecting is an operator action: allowed locally or when enabled."""
+    if _env_flag("ALLOW_CONNECTION_REFRESH"):
+        return True
+    host = request.client.host if request.client else ""
+    local = host in {"127.0.0.1", "::1", "localhost"}
+    return local and not request.headers.get("x-forwarded-for")
+
 
 app = FastAPI(
     title="ArcGIS Python API Demo",
     description="Backend powered by the ArcGIS API for Python",
-    version="1.7.0",
+    version="2.0.0",
 )
 
 
@@ -87,12 +198,33 @@ def _cors_origins() -> list[str]:
     return origins
 
 
+@app.middleware("http")
+async def rate_limit(request: Request, call_next):  # type: ignore[no-untyped-def]
+    path = request.url.path
+    if (
+        request.method != "OPTIONS"
+        and path.startswith("/api/")
+        and path not in _UNLIMITED_PATHS
+    ):
+        retry = _limiter.check(_client_ip(request))
+        if retry is not None:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Too many requests. Please wait a moment and retry."},
+                headers={"Retry-After": str(int(retry))},
+            )
+    return await call_next(request)
+
+
+# Added last so it wraps the rate limiter: 429 responses keep CORS headers
+# and the browser can show the message.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type"],
+    expose_headers=["Retry-After"],
 )
 
 
@@ -105,6 +237,7 @@ class ConnectionInfo(BaseModel):
     full_name: str | None
     org_id: str | None
     org_name: str
+    refresh_allowed: bool = False
 
 
 class SearchItem(BaseModel):
@@ -210,7 +343,7 @@ def _map_exception(exc: Exception, fallback: str) -> HTTPException:
 
     if isinstance(exc, GISTimeoutError):
         return HTTPException(status_code=504, detail=str(exc))
-    if isinstance(exc, GISPoolExhaustedError):
+    if isinstance(exc, (GISPoolExhaustedError, ServiceBusyError)):
         return HTTPException(status_code=503, detail=str(exc))
     if isinstance(exc, ItemNotFoundError):
         return HTTPException(status_code=404, detail="Item not found")
@@ -227,7 +360,7 @@ def _map_exception(exc: Exception, fallback: str) -> HTTPException:
     ):
         return HTTPException(
             status_code=401,
-            detail="ArcGIS session is invalid. Refresh the connection.",
+            detail="ArcGIS session is invalid. Please retry.",
         )
     return HTTPException(status_code=500, detail=fallback)
 
@@ -240,9 +373,10 @@ def health() -> HealthResponse:
 @app.get("/api/ready", response_model=HealthResponse)
 def ready() -> HealthResponse:
     try:
-        _holder.get().connection_info()
+        with _pool.lease() as service:
+            service.connection_info()
         return HealthResponse(status="ready")
-    except GISTimeoutError as exc:
+    except (GISTimeoutError, ServiceBusyError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Readiness check failed")
@@ -250,17 +384,29 @@ def ready() -> HealthResponse:
 
 
 @app.get("/api/connection", response_model=ConnectionInfo)
-def connection() -> ConnectionInfo:
+def connection(request: Request) -> ConnectionInfo:
     try:
-        return ConnectionInfo.model_validate(_holder.get().connection_info())
+        with _pool.lease() as service:
+            info = service.connection_info()
+        return ConnectionInfo.model_validate(
+            {**info, "refresh_allowed": _refresh_allowed(request)}
+        )
     except Exception as exc:
         raise _map_exception(exc, "Failed to connect to ArcGIS Online") from exc
 
 
 @app.post("/api/connection/refresh", response_model=ConnectionInfo)
-def refresh_connection() -> ConnectionInfo:
+def refresh_connection(request: Request) -> ConnectionInfo:
+    if not _refresh_allowed(request):
+        raise HTTPException(
+            status_code=403,
+            detail="Refreshing the shared connection is disabled on the public demo.",
+        )
     try:
-        return ConnectionInfo.model_validate(_holder.refresh().connection_info())
+        _pool.refresh()
+        with _pool.lease() as service:
+            info = service.connection_info()
+        return ConnectionInfo.model_validate({**info, "refresh_allowed": True})
     except Exception as exc:
         raise _map_exception(exc, "Failed to refresh ArcGIS connection") from exc
 
@@ -272,7 +418,8 @@ def search(
     max_results: int = Query(default=12, ge=1, le=50),
 ) -> SearchResponse:
     try:
-        rows = _holder.get().search_items(q, item_type, max_results)
+        with _pool.lease() as service:
+            rows = service.search_items(q, item_type, max_results)
         results = [SearchItem.model_validate(row) for row in rows]
         return SearchResponse(count=len(results), results=results)
     except Exception as exc:
@@ -284,7 +431,8 @@ def item_detail(item_id: str) -> ItemDetails:
     if not ITEM_ID_RE.match(item_id):
         raise HTTPException(status_code=400, detail="Invalid item id format.")
     try:
-        details = _holder.get().get_item_details(item_id)
+        with _pool.lease() as service:
+            details = service.get_item_details(item_id)
         return ItemDetails.model_validate(details)
     except ItemNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Item not found") from exc
@@ -295,7 +443,8 @@ def item_detail(item_id: str) -> ItemDetails:
 @app.post("/api/geocode", response_model=GeocodeResponse)
 def geocode_endpoint(payload: GeocodeRequest) -> GeocodeResponse:
     try:
-        results = _holder.get().geocode_address(payload.address, payload.max_locations)
+        with _pool.lease() as service:
+            results = service.geocode_address(payload.address, payload.max_locations)
         parsed = [GeocodeResult.model_validate(row) for row in results]
         return GeocodeResponse(count=len(parsed), results=parsed)
     except ValueError as exc:
@@ -307,7 +456,8 @@ def geocode_endpoint(payload: GeocodeRequest) -> GeocodeResponse:
 @app.post("/api/geocode/reverse", response_model=ReverseGeocodeResponse)
 def reverse_geocode_endpoint(payload: ReverseGeocodeRequest) -> ReverseGeocodeResponse:
     try:
-        result = _holder.get().reverse_geocode_point(payload.longitude, payload.latitude)
+        with _pool.lease() as service:
+            result = service.reverse_geocode_point(payload.longitude, payload.latitude)
         return ReverseGeocodeResponse.model_validate(result)
     except Exception as exc:
         raise _map_exception(exc, "Reverse geocoding failed") from exc
@@ -321,7 +471,8 @@ def describe_layer(
     if not ITEM_ID_RE.match(item_id):
         raise HTTPException(status_code=400, detail="Invalid item id format.")
     try:
-        result = _holder.get().describe_feature_layer(item_id, layer_index)
+        with _pool.lease() as service:
+            result = service.describe_feature_layer(item_id, layer_index)
         return LayerDescribeResponse.model_validate(result)
     except ItemNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Item not found") from exc
@@ -336,12 +487,13 @@ def query_layer(payload: LayerQueryRequest) -> LayerQueryResponse:
     if not ITEM_ID_RE.match(payload.item_id):
         raise HTTPException(status_code=400, detail="Invalid item id format.")
     try:
-        result = _holder.get().query_feature_layer(
-            payload.item_id,
-            payload.where,
-            payload.max_features,
-            payload.layer_index,
-        )
+        with _pool.lease() as service:
+            result = service.query_feature_layer(
+                payload.item_id,
+                payload.where,
+                payload.max_features,
+                payload.layer_index,
+            )
         return LayerQueryResponse.model_validate(result)
     except ItemNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Item not found") from exc
