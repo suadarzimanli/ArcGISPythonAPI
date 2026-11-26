@@ -142,7 +142,12 @@ code {
   color: #9fb3c8;
   font-size: 0.85rem;
   margin: 0.2rem 0;
-  word-break: break-all;
+  overflow-wrap: anywhere; /* long URLs still wrap; ordinary words stay whole */
+}
+
+/* captions on white panels need the darker muted ink (the light one is for the dark sidebar) */
+.panel .caption {
+  color: var(--muted);
 }
 
 .caption.error-text {
